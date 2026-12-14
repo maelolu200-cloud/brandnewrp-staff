@@ -192,7 +192,8 @@ const VUES = {
   equipe() {
     const gens = equipe();
     return `<h1>L'<span>équipe</span></h1><p class="sous">Admins, modérateurs, support : qui est là et ce que chacun a fait.</p>${pilules()}
-      ${ROLES.map(r => { const l = gens.filter(s => s.role === r); return l.length ? `<h2>${r} · ${l.length}</h2><div class="grille">${l.map(carte).join("")}</div>` : ""; }).join("") || "<br>" + sansEquipe()}`;
+      ${gens.length ? "" : sansEquipe()}
+      ${ROLES.map(r => { const l = gens.filter(s => s.role === r); return `<h2>${r} · ${l.length}</h2>${l.length ? `<div class="grille">${l.map(carte).join("")}</div>` : '<p class="sous">Personne pour l\'instant.</p>'}`; }).join("")}`;
   },
   journal() {
     const l = db.actions.filter(a => !filtre || a.staff === filtre).sort((a, b) => Date.parse(b.date) - Date.parse(a.date));
