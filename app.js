@@ -2,6 +2,7 @@
 // Dépôt GitHub qui reçoit les données chiffrées (séparé du code du site).
 const DEPOT = "maelolu200-cloud/brandnewrp-staff-data";
 const FICHIER = "data.json";
+const DEPOT_LOGS = "maelolu200-cloud/brandnewrp-staff-logs";
 // Essai sur le PC : http://localhost:…/?demo garde tout dans le navigateur.
 const DEMO = ["localhost", "127.0.0.1"].includes(location.hostname) && new URLSearchParams(location.search).has("demo");
 
@@ -143,6 +144,63 @@ function etat(id) {
 const equipe = () => db.staff.filter(s => !s.parti).sort((a, b) => ROLES.indexOf(a.role) - ROLES.indexOf(b.role) || a.pseudo.localeCompare(b.pseudo, "fr"));
 const nom = id => db.staff.find(s => s.id === id)?.pseudo || "?";
 
+/* ---------- Logs du serveur (écrits par la ressource bn_logs) ---------- */
+const TYPES_LOG = { connexion: "Connexion", deconnexion: "Déconnexion", chat: "Chat", mort: "Mort", admin: "Admin", systeme: "Système" };
+const aujourdhui = () => new Date(Date.now() - new Date().getTimezoneOffset() * 60e3).toISOString().slice(0, 10);
+const logs = { jour: aujourdhui(), type: "", cherche: "", liste: null, pour: "", erreur: "" };
+
+async function activerLogs() {
+  const paire = await crypto.subtle.generateKey({ name: "RSA-OAEP", modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: "SHA-256" }, true, ["encrypt", "decrypt"]);
+  const publique = b64(await crypto.subtle.exportKey("spki", paire.publicKey));
+  const privee = await crypto.subtle.exportKey("jwk", paire.privateKey);
+  agir(d => { d.logs ||= { publique, privee }; }, "Logs activés");
+}
+
+async function lireBloc(bloc, privee) {
+  const brut = await crypto.subtle.decrypt({ name: "RSA-OAEP" }, privee, deb64(bloc.cle));
+  const aes = await crypto.subtle.importKey("raw", brut, "AES-GCM", false, ["decrypt"]);
+  return JSON.parse(new TextDecoder().decode(await crypto.subtle.decrypt({ name: "AES-GCM", iv: deb64(bloc.iv) }, aes, deb64(bloc.corps))));
+}
+
+// Un fichier par heure (heure universelle) : on demande les heures de la journée choisie.
+async function chargerLogs() {
+  const jour = logs.jour;
+  logs.pour = jour; logs.liste = null; logs.erreur = "";
+  try {
+    const privee = await crypto.subtle.importKey("jwk", db.logs.privee, { name: "RSA-OAEP", hash: "SHA-256" }, false, ["decrypt"]);
+    const debut = new Date(jour + "T00:00:00").getTime(), chemins = new Set();
+    for (let h = 0; h < 25; h++) {
+      const t = debut + Math.min(h * 3600e3, 24 * 3600e3 - 1);
+      if (t - 3600e3 < Date.now()) { const u = new Date(t).toISOString(); chemins.add(`logs/${u.slice(0, 10)}/${u.slice(11, 13)}.json`); }
+    }
+    let illisibles = 0;
+    const paquets = await Promise.all([...chemins].map(async c => {
+      const r = await fetch(`https://raw.githubusercontent.com/${DEPOT_LOGS}/main/${c}`, { cache: "no-store" });
+      if (r.status === 404) return [];
+      if (!r.ok) throw new Error("GitHub ne répond pas (" + r.status + ").");
+      const blocs = await Promise.all((await r.json()).blocs.map(b => lireBloc(b, privee).catch(() => { illisibles++; return []; })));
+      return blocs.flat();
+    }));
+    if (logs.pour !== jour) return;
+    logs.liste = paquets.flat().filter(x => new Date(x.t).toLocaleDateString("fr-FR") === new Date(debut).toLocaleDateString("fr-FR"))
+      .sort((a, b) => Date.parse(b.t) - Date.parse(a.t));
+    if (illisibles) logs.erreur = illisibles + " paquet(s) illisible(s).";
+  } catch (err) { if (logs.pour !== jour) return; logs.liste = []; logs.erreur = err.message; }
+  if (vue === "logs") dessiner();
+}
+
+function lignesLogs() {
+  if (!logs.liste) return '<div class="carte vide">Chargement…</div>';
+  const q = logs.cherche.toLowerCase();
+  const l = logs.liste.filter(x => (!logs.type || x.type === logs.type) && (!q || (x.qui + " " + x.detail).toLowerCase().includes(q)));
+  if (!l.length) return '<div class="carte vide">Aucun log pour ce choix.</div>';
+  return `<div class="table"><table><tr><th>Heure</th><th>Type</th><th>Qui</th><th>Détail</th></tr>
+    ${l.slice(0, 500).map(x => `<tr><td>${new Date(x.t).toLocaleTimeString("fr-FR")}</td><td>${e(TYPES_LOG[x.type] || x.type)}</td><td>${e(x.qui)}</td><td>${e(x.detail)}</td></tr>`).join("")}
+  </table></div>${l.length > 500 ? `<p class="sous">500 plus récentes sur ${l.length}. Utilise la recherche pour affiner.</p>` : ""}`;
+}
+
+const configHebergeur = () => `set bn_logs_jeton "COLLER_LE_JETON_DES_LOGS"\nset bn_logs_cle "${db.logs.publique}"\nensure bn_logs`;
+
 /* ---------- Affichage ---------- */
 const badge = id => { const [c, t] = etat(id); return `<span class="badge ${c}">${t}</span>`; };
 const pilules = () => `<div class="pilules">${Object.entries(PERIODES).map(([k, v]) => `<button data-periode="${k}" class="${k === periode ? "actif" : ""}">${v}</button>`).join("")}</div>`;
@@ -204,6 +262,20 @@ const VUES = {
       ${l.length ? `<div class="table"><table><tr><th>Date</th><th>Staff</th><th>Type</th><th>Joueur</th><th>Note</th><th></th></tr>
       ${l.slice(0, 200).map(a => `<tr><td>${quand(a.date)}</td><td>${e(nom(a.staff))}</td><td>${e(a.type)}</td><td>${e(a.joueur)}</td><td>${e(a.note)}</td><td>${peutEcrire() ? `<button class="btn mini rouge" data-faire="effacer" data-id="${a.id}" title="Supprimer">✕</button>` : ""}</td></tr>`).join("")}
       </table></div>${l.length > 200 ? `<p class="sous">200 plus récentes sur ${l.length}. Le CSV contient tout.</p>` : ""}` : '<div class="carte vide">Aucune entrée.</div>'}`;
+  },
+  logs() {
+    const titre = `<h1>Logs du <span>serveur</span></h1><p class="sous">Connexions, chat, morts et actions txAdmin. Ils arrivent avec environ 10 minutes de retard.</p>`;
+    if (!db.logs) return titre + `<div class="carte vide">Les logs ne sont pas encore activés.<br><br>${peutEcrire() ? '<button class="btn plein" data-faire="activerLogs">Activer les logs</button>' : "Un responsable doit les activer."}</div>`;
+    if (logs.pour !== logs.jour) chargerLogs();
+    return titre + `<div class="boutons" style="align-items:flex-end"><label>Jour<input type="date" id="logJour" value="${logs.jour}" max="${aujourdhui()}"></label>
+        <label>Type<select id="logType"><option value="">Tout</option>${Object.entries(TYPES_LOG).map(([k, v]) => `<option value="${k}" ${k === logs.type ? "selected" : ""}>${v}</option>`).join("")}</select></label>
+        <label>Chercher<input id="logCherche" value="${e(logs.cherche)}" placeholder="pseudo, mot…"></label>
+        <button class="btn" data-faire="actualiserLogs">Actualiser</button></div>
+      ${logs.erreur ? `<p class="erreur">${e(logs.erreur)}</p>` : ""}<div id="logLignes">${lignesLogs()}</div>
+      ${peutEcrire() ? `<details class="carte"><summary>Installation chez l'hébergeur</summary>
+        <p class="sous">Envoie-lui le dossier bn_logs et ces 3 lignes pour son server.cfg. Le jeton des logs se crée sur GitHub, limité au dépôt ${DEPOT_LOGS.split("/")[1]} : remplace le texte en majuscules dans ton message privé, jamais ailleurs.</p>
+        <textarea readonly rows="6">${e(configHebergeur())}</textarea>
+        <div class="boutons"><button class="btn mini" data-faire="copierConfig">Copier les 3 lignes</button></div></details>` : ""}`;
   },
   gestion() {
     const connecte = `<div class="carte">
@@ -295,6 +367,9 @@ const FAIRE = {
   modifierStaff: id => formStaff(db.staff.find(s => s.id === id)),
   effacer: id => confirm("Supprimer cette entrée ?") && agir(d => (d.actions = d.actions.filter(a => a.id !== id)), "Entrée supprimée"),
   csv,
+  activerLogs,
+  actualiserLogs: () => { logs.pour = ""; dessiner(); },
+  copierConfig: () => navigator.clipboard.writeText(configHebergeur()).then(() => dire("Copié"), () => dire("Copie impossible : sélectionne le texte à la main.", true)),
   oublier: () => { jeton = ""; garder("bn_jeton", ""); dessiner(); },
   sortir: () => { garder("bn_mdp", ""); garder("bn_mdp", "", sessionStorage); location.reload(); },
   mdp: () => fenetre("Nouveau mot de passe staff",
@@ -320,7 +395,12 @@ document.addEventListener("click", ev => {
   else if (b.dataset.periode) { periode = b.dataset.periode; dessiner(); }
   else if (b.dataset.faire) FAIRE[b.dataset.faire](b.dataset.id);
 });
-document.addEventListener("change", ev => { if (ev.target.id === "filtre") { filtre = ev.target.value; dessiner(); } });
+document.addEventListener("change", ev => {
+  if (ev.target.id === "filtre") { filtre = ev.target.value; dessiner(); }
+  if (ev.target.id === "logJour" && ev.target.value) { logs.jour = ev.target.value; dessiner(); }
+  if (ev.target.id === "logType") { logs.type = ev.target.value; $("#logLignes").innerHTML = lignesLogs(); }
+});
+document.addEventListener("input", ev => { if (ev.target.id === "logCherche") { logs.cherche = ev.target.value; $("#logLignes").innerHTML = lignesLogs(); } });
 document.addEventListener("submit", async ev => {
   if (ev.target.id !== "ajoutJeton") return;
   ev.preventDefault();
@@ -395,7 +475,7 @@ demarrer();
 
 // Rafraîchit tout seul toutes les 2 minutes.
 setInterval(async () => {
-  if (!db || document.hidden || $("#fenetre").open || /INPUT|SELECT/.test(document.activeElement?.tagName)) return;
+  if (!db || document.hidden || $("#fenetre").open || /INPUT|SELECT|TEXTAREA/.test(document.activeElement?.tagName)) return;
   try {
     const { texte } = await telecharger();
     if (texte) { db = await dechiffrer(texte, motDePasse); dessiner(); }
