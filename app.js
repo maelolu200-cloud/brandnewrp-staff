@@ -5,7 +5,7 @@ const FICHIER = "data.json";
 // Essai sur le PC : http://localhost:…/?demo garde tout dans le navigateur.
 const DEMO = ["localhost", "127.0.0.1"].includes(location.hostname) && new URLSearchParams(location.search).has("demo");
 
-const ROLES = ["Fondateur", "Gérant staff", "Administrateur", "Modérateur", "Support", "Helper"];
+const ROLES = ["Fondateur", "Manager", "Gérant staff", "Gérant légal", "Gérant illégal", "Gérant événementiel", "Administrateur", "Modérateur", "Support", "Helper"];
 const TYPES = ["Report", "Ticket Discord", "Candidature", "Warn", "Kick", "Ban"];
 const PERIODES = { jour: "Aujourd'hui", semaine: "7 jours", mois: "30 jours", tout: "Tout" };
 const OUBLI = 12 * 3600e3; // un service ouvert depuis plus de 12 h est un oubli
